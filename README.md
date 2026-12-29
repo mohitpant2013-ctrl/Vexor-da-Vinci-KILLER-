@@ -1,16 +1,26 @@
 # VEXOR — Da Vinci Killer
 
-A lightweight Rust desktop assistant prototype designed for older Windows PCs.
+A lightweight Rust desktop assistant for older Windows PCs, with Groq cloud chat.
 
-## Current status
+## v0.2.0 features
 
-VEXOR v0.1.0 is the first interface milestone:
-- Native egui desktop window with a dark tactical theme.
-- Local SQLite conversation history stored under %APPDATA%/VEXOR.
-- Low-memory-oriented architecture.
-- GitHub Actions workflow that builds a Windows x64 release executable.
+- Native egui desktop interface with a dark tactical theme.
+- Groq Chat Completions integration over HTTPS.
+- API key stored in Windows Credential Manager (never committed to Git).
+- Conversation history stored locally in SQLite under `%APPDATA%\\VEXOR`.
+- Network calls run on a background thread so the UI stays responsive.
+- Configurable Groq model via the `VEXOR_GROQ_MODEL` environment variable.
 
-**Not implemented yet:** cloud AI responses, microphone capture, speech synthesis, screen understanding, and computer automation. The current chat UI is a local prototype and does not execute system commands.
+## Configure Groq
+
+1. Create an API key at [Groq Console](https://console.groq.com/keys).
+2. Launch VEXOR and open **SETTINGS**.
+3. Paste the key and press **SAVE KEY**.
+4. Chat with VEXOR. The key is saved in Windows Credential Manager under the VEXOR entry.
+
+The default model is `openai/gpt-oss-20b`. To override it, set a Windows user environment variable named `VEXOR_GROQ_MODEL` to a model ID enabled for your Groq account.
+
+For headless testing or development, `GROQ_API_KEY` may be provided as an environment variable. The app checks Windows Credential Manager first.
 
 ## Build locally
 
@@ -27,11 +37,18 @@ Open the repository's **Actions** tab, select the latest successful **Build VEXO
 
 ## Hardware target
 
-Designed with a low-resource target in mind: Intel Core i3-380M, Intel HD Graphics, and 6 GB RAM. The Windows build is x86-64; cloud inference is planned so a large local language model is not required.
+Designed for a low-resource target: Intel Core i3-380M, Intel HD Graphics, and 6 GB RAM. The desktop app performs inference in the cloud, so a large local language model is not required.
+
+## Not implemented yet
+
+Microphone capture, speech synthesis, screen understanding, and PC automation are future modules. VEXOR currently only chats with Groq and does not execute operating-system commands.
 
 ## Security
 
-Do not commit API keys, personal recordings, screenshots, or your local memory database. PC automation will require explicit user approval before potentially destructive actions.
+- API keys are stored in the Windows Credential Manager via the native credential store.
+- Never commit API keys, `.env` files, recordings, screenshots, or local memory databases.
+- Chat text is sent to Groq when you submit a message.
+- No PC automation is enabled in this version.
 
 ## License
 
