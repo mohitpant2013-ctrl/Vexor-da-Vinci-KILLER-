@@ -4,6 +4,8 @@ use eframe::egui;
 use rusqlite::{params, Connection};
 use serde_json::{json, Value};
 use std::{
+    fs::OpenOptions,
+    io::Write,
     path::PathBuf,
     sync::mpsc::{self, Receiver},
     thread,
@@ -339,7 +341,18 @@ impl eframe::App for VexorApp {
     }
 }
 
+fn log_startup(message: &str) {
+    let path = data_dir().join("startup.log");
+    if let Ok(mut file) = OpenOptions::new().create(true).append(true).open(path) {
+        let _ = writeln!(file, "{message}");
+    }
+}
+
 fn main() -> eframe::Result<()> {
+    std::panic::set_hook(Box::new(|info| {
+        log_startup(&format!("PANIC: {info}"));
+    }));
+    log_startup("VEXOR starting; initializing native graphics window...");
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("VEXOR — Da Vinci Killer")
@@ -347,5 +360,11 @@ fn main() -> eframe::Result<()> {
             .with_min_inner_size([680.0, 440.0]),
         ..Default::default()
     };
-    eframe::run_native("VEXOR", options, Box::new(|_cc| Ok(Box::new(VexorApp::new()))))
+    let result = eframe::run_native("VEXOR", options, Box::new(|_cc| Ok(Box::new(VexorApp::new()))));
+    if let Err(error) = &result {
+        log_startup(&format!("WINDOW STARTUP ERROR: {error}"));
+    } else {
+        log_startup("VEXOR window closed normally.");
+    }
+    result
 }
