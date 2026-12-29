@@ -144,7 +144,7 @@ impl eframe::App for VexorApp {
                         .fill(if is_user { egui::Color32::from_rgb(31, 34, 43) } else { card })
                         .rounding(egui::Rounding::same(8))
                         .inner_margin(12.0)
-                        .outer_margin(egui::Margin::bottom(8))
+                        .outer_margin(egui::Margin::symmetric(0, 8))
                         .show(ui, |ui| {
                             ui.label(egui::RichText::new(role).strong().color(if is_user { egui::Color32::LIGHT_BLUE } else { red }));
                             ui.add_space(4.0);
