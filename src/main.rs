@@ -353,7 +353,12 @@ fn main() -> eframe::Result<()> {
         log_startup(&format!("PANIC: {info}"));
     }));
     log_startup("VEXOR starting; initializing native graphics window...");
+    // Avoid the legacy WGL OpenGL ES path that is unavailable on some older Intel HD drivers.
+    // Use the Windows Direct3D 12 backend instead of probing the GL backend.
+    std::env::set_var("WGPU_BACKEND", "dx12");
+    log_startup("Graphics backend selected: wgpu / Direct3D 12");
     let options = eframe::NativeOptions {
+        renderer: eframe::Renderer::Wgpu,
         viewport: egui::ViewportBuilder::default()
             .with_title("VEXOR — Da Vinci Killer")
             .with_inner_size([900.0, 600.0])
