@@ -2,13 +2,27 @@
 
 use eframe::egui;
 use rusqlite::{params, Connection};
-use std::{path::PathBuf, time::SystemTime};
+use serde_json::{json, Value};
+use std::{
+    path::PathBuf,
+    sync::mpsc::{self, Receiver},
+    thread,
+    time::{Duration, SystemTime},
+};
+
+const GROQ_ENDPOINT: &str = "https://api.groq.com/openai/v1/chat/completions";
+const DEFAULT_MODEL: &str = "openai/gpt-oss-20b";
+const SYSTEM_PROMPT: &str = "You are VEXOR, a sharp, capable desktop AI assistant. Be helpful, direct, technically accurate, and concise. You run as a cloud AI connected to a lightweight Windows desktop client. Never claim to have performed actions on the user's PC unless a separately implemented and approved tool confirms it.";
 
 struct VexorApp {
     input: String,
     messages: Vec<(String, String)>,
     status: String,
     db: Option<Connection>,
+    api_key: Option<String>,
+    api_key_input: String,
+    settings_open: bool,
+    pending: Option<Receiver<Result<String, String>>>,
 }
 
 impl VexorApp {
@@ -26,15 +40,20 @@ impl VexorApp {
             Some(conn)
         });
 
+        let api_key = load_groq_key();
         let mut app = Self {
             input: String::new(),
             messages: Vec::new(),
-            status: if db.is_some() { "LOCAL MEMORY ONLINE" } else { "MEMORY UNAVAILABLE" }.into(),
+            status: if api_key.is_some() { "GROQ CLOUD READY" } else { "GROQ KEY REQUIRED" }.into(),
             db,
+            api_key,
+            api_key_input: String::new(),
+            settings_open: false,
+            pending: None,
         };
         app.load_history();
         if app.messages.is_empty() {
-            app.messages.push(("VEXOR".into(), "Systems online. I'm VEXOR. The local interface is ready; connect an AI provider in a future setup step to enable cloud reasoning.".into()));
+            app.messages.push(("VEXOR".into(), "VEXOR v0.2 online. Groq cloud chat is integrated. Open SETTINGS to securely save your Groq API key, then send a message.".into()));
         }
         app
     }
@@ -67,20 +86,136 @@ impl VexorApp {
         }
     }
 
+    fn save_api_key(&mut self) {
+        let key = self.api_key_input.trim().to_owned();
+        if key.is_empty() {
+            self.status = "ENTER A GROQ API KEY".into();
+            return;
+        }
+        match keyring::Entry::new("VEXOR", "groq-api-key")
+            .and_then(|entry| entry.set_password(&key))
+        {
+            Ok(()) => {
+                self.api_key = Some(key);
+                self.api_key_input.clear();
+                self.status = "GROQ CLOUD READY".into();
+                self.messages.push(("VEXOR".into(), "Groq API key saved in Windows Credential Manager. It is not stored in the repository or SQLite.".into()));
+            }
+            Err(err) => {
+                self.status = "SECURE KEY SAVE FAILED".into();
+                self.messages.push(("VEXOR".into(), format!("Could not save the key to Windows Credential Manager: {err}. No plaintext file fallback was used.")));
+            }
+        }
+    }
+
     fn send(&mut self) {
+        if self.pending.is_some() {
+            self.status = "WAIT FOR CURRENT RESPONSE".into();
+            return;
+        }
         let text = self.input.trim().to_owned();
         if text.is_empty() { return; }
+        let Some(api_key) = self.api_key.clone() else {
+            self.settings_open = true;
+            self.status = "ADD GROQ API KEY IN SETTINGS".into();
+            return;
+        };
+
         self.input.clear();
         self.save_message("YOU", &text);
-        self.messages.push(("YOU".into(), text.clone()));
+        self.messages.push(("YOU".into(), text));
 
-        let reply = format!(
-            "I received: “{}”\n\nMy local interface is running. Cloud AI, voice, and screen understanding are the next modules to connect.",
-            text
-        );
-        self.save_message("VEXOR", &reply);
-        self.messages.push(("VEXOR".into(), reply));
+        let mut history: Vec<(String, String)> = self.messages.iter()
+            .filter(|(role, _)| role == "YOU" || role == "VEXOR")
+            .rev()
+            .take(20)
+            .cloned()
+            .collect();
+        history.reverse();
+
+        let (tx, rx) = mpsc::channel();
+        thread::spawn(move || {
+            let result = groq_chat(&api_key, &history);
+            let _ = tx.send(result);
+        });
+        self.pending = Some(rx);
+        self.status = "CONTACTING GROQ CLOUD...".into();
     }
+
+    fn poll_response(&mut self) {
+        let result = self.pending.as_ref().and_then(|rx| rx.try_recv().ok());
+        if let Some(result) = result {
+            self.pending = None;
+            match result {
+                Ok(reply) => {
+                    self.save_message("VEXOR", &reply);
+                    self.messages.push(("VEXOR".into(), reply));
+                    self.status = "GROQ CLOUD READY".into();
+                }
+                Err(error) => {
+                    let message = format!("Groq request failed: {error}");
+                    self.save_message("VEXOR", &message);
+                    self.messages.push(("VEXOR".into(), message));
+                    self.status = "GROQ REQUEST ERROR".into();
+                }
+            }
+        }
+    }
+}
+
+fn groq_chat(api_key: &str, history: &[(String, String)]) -> Result<String, String> {
+    let client = reqwest::blocking::Client::builder()
+        .timeout(Duration::from_secs(90))
+        .build()
+        .map_err(|e| format!("HTTP client: {e}"))?;
+
+    let mut messages = vec![json!({"role":"system","content":SYSTEM_PROMPT})];
+    for (role, body) in history {
+        let api_role = if role == "YOU" { "user" } else { "assistant" };
+        messages.push(json!({"role":api_role,"content":body}));
+    }
+
+    let model = std::env::var("VEXOR_GROQ_MODEL").unwrap_or_else(|_| DEFAULT_MODEL.to_owned());
+    let response = client.post(GROQ_ENDPOINT)
+        .bearer_auth(api_key)
+        .json(&json!({
+            "model": model,
+            "messages": messages,
+            "temperature": 0.7,
+            "max_completion_tokens": 1200,
+            "stream": false
+        }))
+        .send()
+        .map_err(|e| format!("Network error: {e}"))?;
+
+    let status = response.status();
+    let body: Value = response.json()
+        .map_err(|e| format!("Could not read Groq response ({status}): {e}"))?;
+
+    if !status.is_success() {
+        let detail = body.get("error")
+            .and_then(|v| v.get("message"))
+            .and_then(Value::as_str)
+            .unwrap_or("Unknown API error");
+        return Err(format!("HTTP {status}: {detail}"));
+    }
+
+    body.get("choices")
+        .and_then(|v| v.get(0))
+        .and_then(|v| v.get("message"))
+        .and_then(|v| v.get("content"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+        .ok_or_else(|| "Groq returned no text. Try another model using VEXOR_GROQ_MODEL.".to_owned())
+}
+
+fn load_groq_key() -> Option<String> {
+    keyring::Entry::new("VEXOR", "groq-api-key")
+        .ok()
+        .and_then(|entry| entry.get_password().ok())
+        .or_else(|| std::env::var("GROQ_API_KEY").ok().filter(|v| !v.trim().is_empty()))
 }
 
 fn data_dir() -> PathBuf {
@@ -94,6 +229,9 @@ fn data_dir() -> PathBuf {
 
 impl eframe::App for VexorApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.poll_response();
+        if self.pending.is_some() { ctx.request_repaint_after(Duration::from_millis(150)); }
+
         let panel = egui::Color32::from_rgb(13, 15, 20);
         let card = egui::Color32::from_rgb(23, 26, 34);
         let red = egui::Color32::from_rgb(232, 55, 65);
@@ -105,8 +243,9 @@ impl eframe::App for VexorApp {
             ui.horizontal(|ui| {
                 ui.label(egui::RichText::new("V E X O R").size(25.0).strong().color(red));
                 ui.add_space(12.0);
-                ui.label(egui::RichText::new("DA VINCI KILLER  //  v0.1.0").small().color(egui::Color32::GRAY));
+                ui.label(egui::RichText::new("DA VINCI KILLER  //  v0.2.0").small().color(egui::Color32::GRAY));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui.button("SETTINGS").clicked() { self.settings_open = !self.settings_open; }
                     ui.label(egui::RichText::new(&self.status).small().color(egui::Color32::LIGHT_GREEN));
                 });
             });
@@ -118,7 +257,7 @@ impl eframe::App for VexorApp {
                 ui.label(egui::RichText::new("SYSTEM").strong().color(red));
                 ui.add_space(12.0);
                 ui.label("●  Core interface");
-                ui.label("○  Cloud brain");
+                ui.label(if self.api_key.is_some() { "●  Groq cloud brain" } else { "○  Groq cloud brain" });
                 ui.label("○  Voice input");
                 ui.label("○  Voice output");
                 ui.label("○  Screen vision");
@@ -127,14 +266,37 @@ impl eframe::App for VexorApp {
                 ui.separator();
                 ui.label(egui::RichText::new("RESOURCE PROFILE").small().strong());
                 ui.label(egui::RichText::new("LOW-MEMORY MODE").color(egui::Color32::LIGHT_GREEN).small());
-                ui.label(egui::RichText::new("Cloud inference planned").small().color(egui::Color32::GRAY));
+                ui.label(egui::RichText::new("Cloud inference").small().color(egui::Color32::GRAY));
             });
 
         egui::CentralPanel::default().frame(
             egui::Frame::default().fill(panel).inner_margin(egui::Margin::same(20))
         ).show(ctx, |ui| {
+            if self.settings_open {
+                egui::Frame::default().fill(card).rounding(egui::Rounding::same(8))
+                    .inner_margin(12.0).show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.label(egui::RichText::new("GROQ API CONFIGURATION").strong().color(red));
+                            if self.api_key.is_some() {
+                                ui.label(egui::RichText::new("KEY SAVED").small().color(egui::Color32::LIGHT_GREEN));
+                            }
+                        });
+                        ui.label("Paste your Groq API key. It is saved in Windows Credential Manager, not in a file.");
+                        ui.horizontal(|ui| {
+                            ui.add_sized([ui.available_width() - 105.0, 34.0],
+                                egui::TextEdit::singleline(&mut self.api_key_input)
+                                    .password(true).hint_text("gsk_..."));
+                            if ui.add_sized([95.0, 34.0], egui::Button::new("SAVE KEY")).clicked() {
+                                self.save_api_key();
+                            }
+                        });
+                        ui.label(egui::RichText::new("Create a key at console.groq.com. Never paste it into GitHub.").small().color(egui::Color32::GRAY));
+                    });
+                ui.add_space(12.0);
+            }
+
             ui.heading("Command interface");
-            ui.label(egui::RichText::new("Local shell ready. No commands are executed by this preview build.").color(egui::Color32::GRAY).small());
+            ui.label(egui::RichText::new("Groq cloud chat · HTTPS · local SQLite history").color(egui::Color32::GRAY).small());
             ui.add_space(14.0);
 
             egui::ScrollArea::vertical().stick_to_bottom(true).show(ui, |ui| {
@@ -151,23 +313,28 @@ impl eframe::App for VexorApp {
                             ui.label(body);
                         });
                 }
+                if self.pending.is_some() {
+                    ui.label(egui::RichText::new("VEXOR is thinking...").italics().color(egui::Color32::LIGHT_GREEN));
+                }
             });
 
             ui.add_space(12.0);
             ui.horizontal(|ui| {
                 let response = ui.add_sized(
                     [ui.available_width() - 90.0, 38.0],
-                    egui::TextEdit::singleline(&mut self.input).hint_text("Enter a message...")
+                    egui::TextEdit::singleline(&mut self.input).hint_text("Message VEXOR...")
                 );
                 if response.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
                     self.send();
                 }
-                if ui.add_sized([80.0, 38.0], egui::Button::new(egui::RichText::new("SEND").strong().color(red))).clicked() {
+                if ui.add_enabled(self.pending.is_none(), egui::Button::new(
+                    egui::RichText::new("SEND").strong().color(red)
+                )).clicked() {
                     self.send();
                 }
             });
             ui.add_space(8.0);
-            ui.label(egui::RichText::new("VEXOR is a local prototype. Connect a provider before sending private data to any cloud service.").small().color(egui::Color32::GRAY));
+            ui.label(egui::RichText::new("Cloud requests send your chat messages to Groq. API key stays in Windows Credential Manager.").small().color(egui::Color32::GRAY));
         });
     }
 }
