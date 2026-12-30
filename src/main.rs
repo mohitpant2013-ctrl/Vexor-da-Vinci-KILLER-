@@ -29,6 +29,8 @@ struct VexorApp {
     search_query: String,
     voice_pending: Option<Receiver<Result<String, String>>>,
     pending: Option<Receiver<Result<String, String>>>,
+    last_prompt: Option<String>,
+    agent_mode: bool,
 }
 
 impl VexorApp {
@@ -60,6 +62,8 @@ impl VexorApp {
             search_query: String::new(),
             voice_pending: None,
             pending: None,
+            last_prompt: None,
+            agent_mode: false,
         };
         app.load_history();
         if app.messages.is_empty() {
@@ -212,6 +216,7 @@ impl VexorApp {
         };
 
         self.input.clear();
+        self.last_prompt = Some(text.clone());
         self.save_message("YOU", &text);
         self.messages.push(("YOU".into(), text));
 
@@ -224,9 +229,10 @@ impl VexorApp {
         history.reverse();
 
         let model = if self.model_input.trim().is_empty() { DEFAULT_MODEL.to_owned() } else { self.model_input.trim().to_owned() };
+        let agent_mode = self.agent_mode;
         let (tx, rx) = mpsc::channel();
         thread::spawn(move || {
-            let result = groq_chat(&api_key, &history, &model);
+            let result = groq_chat(&api_key, &history, &model, agent_mode);
             let _ = tx.send(result);
         });
         self.pending = Some(rx);
@@ -266,13 +272,14 @@ impl VexorApp {
     }
 }
 
-fn groq_chat(api_key: &str, history: &[(String, String)], model: &str) -> Result<String, String> {
+fn groq_chat(api_key: &str, history: &[(String, String)], model: &str, agent_mode: bool) -> Result<String, String> {
     let client = reqwest::blocking::Client::builder()
         .timeout(Duration::from_secs(90))
         .build()
         .map_err(|e| format!("HTTP client: {e}"))?;
 
-    let mut messages = vec![json!({"role":"system","content":SYSTEM_PROMPT})];
+    let system_prompt = if agent_mode { format!("{SYSTEM_PROMPT} You are in VEXOR AGENT PLANNING MODE. Help plan desktop tasks as clear, numbered, verifiable steps. Never claim to see or control the screen, mouse, keyboard, files, or apps. Never imply an action was executed. Ask before destructive or irreversible steps.") } else { SYSTEM_PROMPT.to_owned() };
+    let mut messages = vec![json!({"role":"system","content":system_prompt})];
     for (role, body) in history {
         let api_role = if role == "YOU" { "user" } else { "assistant" };
         messages.push(json!({"role":api_role,"content":body}));
@@ -424,11 +431,22 @@ impl eframe::App for VexorApp {
             ui.heading("Command interface");
             ui.label(egui::RichText::new(format!("Groq cloud chat · HTTPS · local SQLite history · {} messages", self.messages.len())).color(egui::Color32::GRAY).small());
             ui.horizontal(|ui| {
+                ui.checkbox(&mut self.agent_mode, "AGENT PLAN");
+                ui.label(egui::RichText::new(if self.agent_mode { "PLANNING MODE — no PC actions executed" } else { "CHAT MODE" }).small().color(egui::Color32::GRAY));
+            });
+            ui.horizontal(|ui| {
                 ui.add_sized([ui.available_width() - 205.0, 30.0],
                     egui::TextEdit::singleline(&mut self.search_query).hint_text("Search loaded chat history..."));
                 if ui.button("VOICE INPUT").clicked() { self.start_voice_input(); }
                 if ui.button("SPEAK LAST").clicked() { self.speak_last_reply(); }
                 if ui.button("EXPORT CHAT").clicked() { self.export_chat(); }
+                if ui.add_enabled(self.pending.is_some(), egui::Button::new("STOP")).clicked() {
+                    self.pending = None;
+                    self.status = "RESPONSE HIDDEN — NETWORK REQUEST MAY CONTINUE".into();
+                }
+                if ui.add_enabled(self.pending.is_none() && self.last_prompt.is_some(), egui::Button::new("REGENERATE")).clicked() {
+                    if let Some(prompt) = self.last_prompt.clone() { self.input = prompt; self.send(); }
+                }
             });
             ui.add_space(14.0);
 
