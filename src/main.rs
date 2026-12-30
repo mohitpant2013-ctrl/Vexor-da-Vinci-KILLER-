@@ -353,7 +353,7 @@ impl eframe::App for VexorApp {
         ctx.set_visuals(egui::Visuals::dark());
 
         egui::TopBottomPanel::top("header").frame(
-            egui::Frame::default().fill(panel).inner_margin(egui::Margin::symmetric(20, 16))
+            egui::Frame::default().fill(panel).inner_margin(egui::Margin::symmetric(20.0, 16.0))
         ).show(ctx, |ui| {
             ui.horizontal(|ui| {
                 ui.label(egui::RichText::new("V E X O R").size(25.0).strong().color(red));
@@ -386,10 +386,10 @@ impl eframe::App for VexorApp {
             });
 
         egui::CentralPanel::default().frame(
-            egui::Frame::default().fill(panel).inner_margin(egui::Margin::same(20))
+            egui::Frame::default().fill(panel).inner_margin(egui::Margin::same(20.0))
         ).show(ctx, |ui| {
             if self.clear_confirm {
-                egui::Frame::default().fill(card).rounding(egui::Rounding::same(8))
+                egui::Frame::default().fill(card).rounding(egui::Rounding::same(8.0))
                     .inner_margin(12.0).show(ui, |ui| {
                         ui.label(egui::RichText::new("Start a new conversation?").strong().color(red));
                         ui.label("This clears the locally saved chat history from this VEXOR database.");
@@ -402,7 +402,7 @@ impl eframe::App for VexorApp {
             }
 
             if self.settings_open {
-                egui::Frame::default().fill(card).rounding(egui::Rounding::same(8))
+                egui::Frame::default().fill(card).rounding(egui::Rounding::same(8.0))
                     .inner_margin(12.0).show(ui, |ui| {
                         ui.horizontal(|ui| {
                             ui.label(egui::RichText::new("GROQ API CONFIGURATION").strong().color(red));
@@ -460,9 +460,9 @@ impl eframe::App for VexorApp {
                     let is_user = role == "YOU";
                     egui::Frame::default()
                         .fill(if is_user { egui::Color32::from_rgb(31, 34, 43) } else { card })
-                        .rounding(egui::Rounding::same(8))
+                        .rounding(egui::Rounding::same(8.0))
                         .inner_margin(12.0)
-                        .outer_margin(egui::Margin::symmetric(0, 8))
+                        .outer_margin(egui::Margin::symmetric(0.0, 8.0))
                         .show(ui, |ui| {
                             ui.horizontal(|ui| {
                                 ui.label(egui::RichText::new(role).strong().color(if is_user { egui::Color32::LIGHT_BLUE } else { red }));
