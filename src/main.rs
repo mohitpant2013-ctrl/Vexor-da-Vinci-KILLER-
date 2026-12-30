@@ -357,6 +357,10 @@ fn main() -> eframe::Result<()> {
     log_startup("Graphics backend selected: OpenGL (glow)");
     let options = eframe::NativeOptions {
         renderer: eframe::Renderer::Glow,
+        vsync: true,
+        multisampling: 0,
+        depth_buffer: 0,
+        stencil_buffer: 0,
         viewport: egui::ViewportBuilder::default()
             .with_title("VEXOR — Da Vinci Killer")
             .with_inner_size([900.0, 600.0])
