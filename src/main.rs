@@ -112,12 +112,12 @@ impl VexorApp {
 
     fn export_chat(&mut self) {
         let path = data_dir().join("chat-export.txt");
-        let mut output = String::from("VEXOR CHAT EXPORT\\n=================\\n\\n");
+        let mut output = String::from("VEXOR CHAT EXPORT\n=================\n\n");
         for (role, body) in &self.messages {
             output.push_str(role);
-            output.push_str(":\\n");
+            output.push_str(":\n");
             output.push_str(body);
-            output.push_str("\\n\\n");
+            output.push_str("\n\n");
         }
         match std::fs::write(&path, output) {
             Ok(()) => self.status = format!("CHAT EXPORTED: {}", path.display()),
@@ -335,6 +335,10 @@ impl eframe::App for VexorApp {
         if self.pending.is_some() || self.voice_pending.is_some() { ctx.request_repaint_after(Duration::from_millis(150)); }
         if ctx.input(|i| i.key_pressed(egui::Key::Escape)) { self.settings_open = false; self.clear_confirm = false; }
         if ctx.input(|i| i.modifiers.ctrl && i.key_pressed(egui::Key::Enter)) { self.send(); }
+        if ctx.input(|i| i.modifiers.ctrl && i.key_pressed(egui::Key::L)) {
+            self.input.clear();
+            self.status = "INPUT CLEARED".into();
+        }
 
         let panel = egui::Color32::from_rgb(13, 15, 20);
         let card = egui::Color32::from_rgb(23, 26, 34);
@@ -442,7 +446,15 @@ impl eframe::App for VexorApp {
                         .inner_margin(12.0)
                         .outer_margin(egui::Margin::symmetric(0, 8))
                         .show(ui, |ui| {
-                            ui.label(egui::RichText::new(role).strong().color(if is_user { egui::Color32::LIGHT_BLUE } else { red }));
+                            ui.horizontal(|ui| {
+                                ui.label(egui::RichText::new(role).strong().color(if is_user { egui::Color32::LIGHT_BLUE } else { red }));
+                                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                    if ui.small_button("COPY").clicked() {
+                                        ctx.copy_text(body.clone());
+                                        self.status = "MESSAGE COPIED".into();
+                                    }
+                                });
+                            });
                             ui.add_space(4.0);
                             ui.label(egui::RichText::new(body).size(14.0));
                         });
@@ -465,6 +477,10 @@ impl eframe::App for VexorApp {
                     egui::RichText::new("SEND").strong().color(red)
                 )).clicked() {
                     self.send();
+                }
+                if ui.button("CLEAR").clicked() {
+                    self.input.clear();
+                    self.status = "INPUT CLEARED".into();
                 }
             });
             ui.add_space(8.0);
