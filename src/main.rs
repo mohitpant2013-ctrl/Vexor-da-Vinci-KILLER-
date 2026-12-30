@@ -23,6 +23,7 @@ struct VexorApp {
     db: Option<Connection>,
     api_key: Option<String>,
     api_key_input: String,
+    model_input: String,
     settings_open: bool,
     clear_confirm: bool,
     search_query: String,
@@ -53,6 +54,7 @@ impl VexorApp {
             db,
             api_key,
             api_key_input: String::new(),
+            model_input: DEFAULT_MODEL.to_owned(),
             settings_open: false,
             clear_confirm: false,
             search_query: String::new(),
@@ -106,6 +108,21 @@ impl VexorApp {
         self.save_message("VEXOR", "New conversation started. Your previous chat history was cleared.");
         self.clear_confirm = false;
         self.status = "NEW CONVERSATION".into();
+    }
+
+    fn export_chat(&mut self) {
+        let path = data_dir().join("chat-export.txt");
+        let mut output = String::from("VEXOR CHAT EXPORT\\n=================\\n\\n");
+        for (role, body) in &self.messages {
+            output.push_str(role);
+            output.push_str(":\\n");
+            output.push_str(body);
+            output.push_str("\\n\\n");
+        }
+        match std::fs::write(&path, output) {
+            Ok(()) => self.status = format!("CHAT EXPORTED: {}", path.display()),
+            Err(err) => self.status = format!("CHAT EXPORT FAILED: {err}"),
+        }
     }
 
     fn save_api_key(&mut self) {
@@ -206,9 +223,10 @@ impl VexorApp {
             .collect();
         history.reverse();
 
+        let model = if self.model_input.trim().is_empty() { DEFAULT_MODEL.to_owned() } else { self.model_input.trim().to_owned() };
         let (tx, rx) = mpsc::channel();
         thread::spawn(move || {
-            let result = groq_chat(&api_key, &history);
+            let result = groq_chat(&api_key, &history, &model);
             let _ = tx.send(result);
         });
         self.pending = Some(rx);
@@ -248,7 +266,7 @@ impl VexorApp {
     }
 }
 
-fn groq_chat(api_key: &str, history: &[(String, String)]) -> Result<String, String> {
+fn groq_chat(api_key: &str, history: &[(String, String)], model: &str) -> Result<String, String> {
     let client = reqwest::blocking::Client::builder()
         .timeout(Duration::from_secs(90))
         .build()
@@ -260,7 +278,6 @@ fn groq_chat(api_key: &str, history: &[(String, String)]) -> Result<String, Stri
         messages.push(json!({"role":api_role,"content":body}));
     }
 
-    let model = std::env::var("VEXOR_GROQ_MODEL").unwrap_or_else(|_| DEFAULT_MODEL.to_owned());
     let response = client.post(GROQ_ENDPOINT)
         .bearer_auth(api_key)
         .json(&json!({
@@ -315,7 +332,9 @@ fn data_dir() -> PathBuf {
 impl eframe::App for VexorApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.poll_response();
-        if self.pending.is_some() { ctx.request_repaint_after(Duration::from_millis(150)); }
+        if self.pending.is_some() || self.voice_pending.is_some() { ctx.request_repaint_after(Duration::from_millis(150)); }
+        if ctx.input(|i| i.key_pressed(egui::Key::Escape)) { self.settings_open = false; self.clear_confirm = false; }
+        if ctx.input(|i| i.modifiers.ctrl && i.key_pressed(egui::Key::Enter)) { self.send(); }
 
         let panel = egui::Color32::from_rgb(13, 15, 20);
         let card = egui::Color32::from_rgb(23, 26, 34);
@@ -382,6 +401,10 @@ impl eframe::App for VexorApp {
                         });
                         ui.label("Paste your Groq API key. It is saved in Windows Credential Manager, not in a file.");
                         ui.horizontal(|ui| {
+                            ui.label("MODEL");
+                            ui.add_sized([ui.available_width(), 28.0], egui::TextEdit::singleline(&mut self.model_input).hint_text("Groq model ID"));
+                        });
+                        ui.horizontal(|ui| {
                             ui.add_sized([ui.available_width() - 105.0, 34.0],
                                 egui::TextEdit::singleline(&mut self.api_key_input)
                                     .password(true).hint_text("gsk_..."));
@@ -401,6 +424,7 @@ impl eframe::App for VexorApp {
                     egui::TextEdit::singleline(&mut self.search_query).hint_text("Search loaded chat history..."));
                 if ui.button("VOICE INPUT").clicked() { self.start_voice_input(); }
                 if ui.button("SPEAK LAST").clicked() { self.speak_last_reply(); }
+                if ui.button("EXPORT CHAT").clicked() { self.export_chat(); }
             });
             ui.add_space(14.0);
 
@@ -432,7 +456,7 @@ impl eframe::App for VexorApp {
             ui.horizontal(|ui| {
                 let response = ui.add_sized(
                     [ui.available_width() - 90.0, 38.0],
-                    egui::TextEdit::singleline(&mut self.input).hint_text("Message VEXOR...")
+                    egui::TextEdit::singleline(&mut self.input).hint_text("Message VEXOR... (Ctrl+Enter to send)")
                 );
                 if response.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
                     self.send();
