@@ -25,6 +25,8 @@ struct VexorApp {
     api_key_input: String,
     settings_open: bool,
     clear_confirm: bool,
+    search_query: String,
+    voice_pending: Option<Receiver<Result<String, String>>>,
     pending: Option<Receiver<Result<String, String>>>,
 }
 
@@ -53,6 +55,8 @@ impl VexorApp {
             api_key_input: String::new(),
             settings_open: false,
             clear_confirm: false,
+            search_query: String::new(),
+            voice_pending: None,
             pending: None,
         };
         app.load_history();
@@ -126,6 +130,57 @@ impl VexorApp {
         }
     }
 
+    fn start_voice_input(&mut self) {
+        if self.voice_pending.is_some() {
+            self.status = "VOICE LISTENING ALREADY".into();
+            return;
+        }
+        let (tx, rx) = mpsc::channel();
+        thread::spawn(move || {
+            let script = "$ErrorActionPreference='Stop'; Add-Type -AssemblyName System.Speech; $r=New-Object System.Speech.Recognition.SpeechRecognitionEngine; $r.LoadGrammar((New-Object System.Speech.Recognition.DictationGrammar)); $r.SetInputToDefaultAudioDevice(); Write-Output 'Listening'; $x=$r.Recognize(); if ($null -eq $x) { throw 'No speech detected or recognition timed out.' }; [Console]::WriteLine($x.Text)";
+            let result = std::process::Command::new("powershell.exe")
+                .args(["-NoProfile", "-NonInteractive", "-Command", script])
+                .output()
+                .map_err(|e| format!("Could not start Windows speech recognition: {e}"))
+                .and_then(|o| {
+                    if o.status.success() {
+                        let text = String::from_utf8_lossy(&o.stdout).lines()
+                            .filter(|line| *line != "Listening").collect::<Vec<_>>().join(" ").trim().to_owned();
+                        if text.is_empty() { Err("No speech was recognized.".into()) } else { Ok(text) }
+                    } else {
+                        Err(format!("Windows speech recognition unavailable: {}", String::from_utf8_lossy(&o.stderr).trim()))
+                    }
+                });
+            let _ = tx.send(result);
+        });
+        self.voice_pending = Some(rx);
+        self.status = "VOICE INPUT ACTIVE — SPEAK NOW".into();
+    }
+
+    fn speak_last_reply(&mut self) {
+        let Some((_, reply)) = self.messages.iter().rev().find(|(role, _)| role == "VEXOR") else {
+            self.status = "NO VEXOR REPLY TO SPEAK".into();
+            return;
+        };
+        let reply = reply.clone();
+        thread::spawn(move || {
+            let script = "$ErrorActionPreference='Stop'; Add-Type -AssemblyName System.Speech; $s=New-Object System.Speech.Synthesis.SpeechSynthesizer; $s.Speak([Console]::In.ReadToEnd())";
+            if let Ok(mut child) = std::process::Command::new("powershell.exe")
+                .args(["-NoProfile", "-NonInteractive", "-Command", script])
+                .stdin(std::process::Stdio::piped())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .spawn()
+            {
+                if let Some(mut stdin) = child.stdin.take() {
+                    let _ = stdin.write_all(reply.as_bytes());
+                }
+                let _ = child.wait();
+            }
+        });
+        self.status = "SPEAKING LAST REPLY".into();
+    }
+
     fn send(&mut self) {
         if self.pending.is_some() {
             self.status = "WAIT FOR CURRENT RESPONSE".into();
@@ -161,6 +216,18 @@ impl VexorApp {
     }
 
     fn poll_response(&mut self) {
+        if let Some(rx) = &self.voice_pending {
+            if let Ok(result) = rx.try_recv() {
+                self.voice_pending = None;
+                match result {
+                    Ok(text) => {
+                        self.input = text;
+                        self.status = "VOICE TEXT READY — REVIEW AND SEND".into();
+                    }
+                    Err(error) => self.status = error,
+                }
+            }
+        }
         let result = self.pending.as_ref().and_then(|rx| rx.try_recv().ok());
         if let Some(result) = result {
             self.pending = None;
@@ -277,8 +344,8 @@ impl eframe::App for VexorApp {
                 ui.add_space(12.0);
                 ui.label("●  Core interface");
                 ui.label(if self.api_key.is_some() { "●  Groq cloud brain" } else { "○  Groq cloud brain" });
-                ui.label("○  Voice input");
-                ui.label("○  Voice output");
+                ui.label(if self.voice_pending.is_some() { "●  Voice input active" } else { "○  Voice input (on demand)" });
+                ui.label("○  Voice output (on demand)");
                 ui.label("○  Screen vision");
                 ui.label("○  PC automation");
                 ui.add_space(24.0);
@@ -329,10 +396,21 @@ impl eframe::App for VexorApp {
 
             ui.heading("Command interface");
             ui.label(egui::RichText::new(format!("Groq cloud chat · HTTPS · local SQLite history · {} messages", self.messages.len())).color(egui::Color32::GRAY).small());
+            ui.horizontal(|ui| {
+                ui.add_sized([ui.available_width() - 205.0, 30.0],
+                    egui::TextEdit::singleline(&mut self.search_query).hint_text("Search loaded chat history..."));
+                if ui.button("VOICE INPUT").clicked() { self.start_voice_input(); }
+                if ui.button("SPEAK LAST").clicked() { self.speak_last_reply(); }
+            });
             ui.add_space(14.0);
 
             egui::ScrollArea::vertical().stick_to_bottom(true).show(ui, |ui| {
                 for (role, body) in &self.messages {
+                    if !self.search_query.trim().is_empty()
+                        && !role.to_lowercase().contains(&self.search_query.to_lowercase())
+                        && !body.to_lowercase().contains(&self.search_query.to_lowercase()) {
+                        continue;
+                    }
                     let is_user = role == "YOU";
                     egui::Frame::default()
                         .fill(if is_user { egui::Color32::from_rgb(31, 34, 43) } else { card })
@@ -366,7 +444,7 @@ impl eframe::App for VexorApp {
                 }
             });
             ui.add_space(8.0);
-            ui.label(egui::RichText::new("Cloud requests send your chat messages to Groq. API key stays in Windows Credential Manager.").small().color(egui::Color32::GRAY));
+            ui.label(egui::RichText::new("Voice input is manual and uses Windows Speech Recognition; review the transcript before sending. SPEAK LAST uses Windows text-to-speech. Cloud requests send chat messages to Groq.").small().color(egui::Color32::GRAY));
         });
     }
 }
