@@ -24,6 +24,7 @@ struct VexorApp {
     api_key: Option<String>,
     api_key_input: String,
     settings_open: bool,
+    clear_confirm: bool,
     pending: Option<Receiver<Result<String, String>>>,
 }
 
@@ -51,6 +52,7 @@ impl VexorApp {
             api_key,
             api_key_input: String::new(),
             settings_open: false,
+            clear_confirm: false,
             pending: None,
         };
         app.load_history();
@@ -86,6 +88,20 @@ impl VexorApp {
                 }
             }
         }
+    }
+
+    fn clear_history(&mut self) {
+        if let Some(db) = &self.db {
+            if let Err(err) = db.execute("DELETE FROM messages", []) {
+                self.status = format!("HISTORY CLEAR FAILED: {err}");
+                return;
+            }
+        }
+        self.messages.clear();
+        self.messages.push(("VEXOR".into(), "New conversation started. Your previous chat history was cleared.".into()));
+        self.save_message("VEXOR", "New conversation started. Your previous chat history was cleared.");
+        self.clear_confirm = false;
+        self.status = "NEW CONVERSATION".into();
     }
 
     fn save_api_key(&mut self) {
@@ -248,6 +264,7 @@ impl eframe::App for VexorApp {
                 ui.label(egui::RichText::new("DA VINCI KILLER  //  v0.2.0").small().color(egui::Color32::GRAY));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if ui.button("SETTINGS").clicked() { self.settings_open = !self.settings_open; }
+                    if ui.button("NEW CHAT").clicked() { self.clear_confirm = true; }
                     ui.label(egui::RichText::new(&self.status).small().color(egui::Color32::LIGHT_GREEN));
                 });
             });
@@ -274,6 +291,19 @@ impl eframe::App for VexorApp {
         egui::CentralPanel::default().frame(
             egui::Frame::default().fill(panel).inner_margin(egui::Margin::same(20))
         ).show(ctx, |ui| {
+            if self.clear_confirm {
+                egui::Frame::default().fill(card).rounding(egui::Rounding::same(8))
+                    .inner_margin(12.0).show(ui, |ui| {
+                        ui.label(egui::RichText::new("Start a new conversation?").strong().color(red));
+                        ui.label("This clears the locally saved chat history from this VEXOR database.");
+                        ui.horizontal(|ui| {
+                            if ui.button("CANCEL").clicked() { self.clear_confirm = false; }
+                            if ui.button("CLEAR HISTORY").clicked() { self.clear_history(); }
+                        });
+                    });
+                ui.add_space(12.0);
+            }
+
             if self.settings_open {
                 egui::Frame::default().fill(card).rounding(egui::Rounding::same(8))
                     .inner_margin(12.0).show(ui, |ui| {
@@ -298,7 +328,7 @@ impl eframe::App for VexorApp {
             }
 
             ui.heading("Command interface");
-            ui.label(egui::RichText::new("Groq cloud chat · HTTPS · local SQLite history").color(egui::Color32::GRAY).small());
+            ui.label(egui::RichText::new(format!("Groq cloud chat · HTTPS · local SQLite history · {} messages", self.messages.len())).color(egui::Color32::GRAY).small());
             ui.add_space(14.0);
 
             egui::ScrollArea::vertical().stick_to_bottom(true).show(ui, |ui| {
@@ -312,7 +342,7 @@ impl eframe::App for VexorApp {
                         .show(ui, |ui| {
                             ui.label(egui::RichText::new(role).strong().color(if is_user { egui::Color32::LIGHT_BLUE } else { red }));
                             ui.add_space(4.0);
-                            ui.label(body);
+                            ui.label(egui::RichText::new(body).size(14.0));
                         });
                 }
                 if self.pending.is_some() {
